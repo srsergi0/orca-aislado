@@ -8,7 +8,9 @@
 #   scripts/smoke-test.sh IMAGEN:TAG [--agents]
 #
 # También comprueba que `orca-ide pair` y `orca-ide pair --mobile` generan enlace.
-# --agents comprueba además que claude, codex y gh responden a --version.
+# --agents comprueba además que claude, codex y gh responden a --version, y el
+# MCP de WhatsApp: bun >= 1.4.4, el bridge arranca y da la versión de la release,
+# su estado va al volumen, y está registrado en claude (conectado) y en codex.
 # Variables: SMOKE_TIMEOUT (segundos, 240 por defecto); SMOKE_RUNTIME=runsc
 # prueba con gVisor (añade compose.gvisor.yaml; runsc instalado en el host).
 
@@ -127,12 +129,53 @@ if [ "$check_agents" = true ]; then
     printf '    %s: ' "$bin"
     docker exec "$container" "$bin" --version 2>&1 | head -1
   done
+
+  echo "==> comprobando WhatsApp MCP"
+  wa_version="$(docker exec "$container" cat /opt/whatsapp-mcp/IMAGE_VERSION)"
+  [[ "$wa_version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "FALLO: versión de whatsapp-mcp inválida: '${wa_version}'" >&2; exit 1; }
+  echo "    whatsapp-mcp ${wa_version}"
+  bun_version="$(docker exec "$container" bun --version)"
+  printf '%s\n%s\n' 1.4.4 "$bun_version" | sort -V -C || { echo "FALLO: bun ${bun_version} < 1.4.4" >&2; exit 1; }
+  echo "    bun ${bun_version}"
+  # Código de solo lectura; lo que escribe, en el volumen.
+  docker exec "$container" sh -c 'test ! -w /opt/whatsapp-mcp && test ! -w /opt/bun/bin/bun' \
+    || { echo "FALLO: /opt/whatsapp-mcp o bun son escribibles" >&2; exit 1; }
+  for link in store bridge.log; do
+    target="$(docker exec "$container" readlink "/opt/whatsapp-mcp/whatsapp-bridge/${link}")"
+    [ "$target" = "/home/orca/.local/share/whatsapp-mcp/${link}" ] \
+      || { echo "FALLO: whatsapp-bridge/${link} -> '${target}'" >&2; exit 1; }
+  done
+  docker exec "$container" test -d /home/orca/.local/share/whatsapp-mcp/store \
+    || { echo "FALLO: el entrypoint no ha creado el store en el volumen" >&2; exit 1; }
+  # El bridge no tiene --version: se arranca (sin sesión no conecta a WhatsApp)
+  # desde su carpeta, como hace el MCP, y debe anunciar su API y la versión de
+  # la release. Escribe su token y su puerto en el store del volumen.
+  bridge_out="$(docker exec -w /opt/whatsapp-mcp/whatsapp-bridge "$container" \
+    timeout 20 sh -c './whatsapp-bridge & pid=$!; for i in $(seq 1 60); do
+        [ -s store/api-port ] && break; sleep 0.25; done; sleep 1; kill $pid; wait $pid' 2>&1 || true)"
+  grep -q "REST server is running on 127.0.0.1:[0-9]* (version ${wa_version}," <<<"$bridge_out" || {
+    echo "FALLO: el bridge no arranca o no es ${wa_version}" >&2; echo "$bridge_out" | tail -20 >&2; exit 1; }
+  echo "    bridge: $(grep -o 'REST server is running on [^ ]* (version [^,]*' <<<"$bridge_out" | head -1))"
+  docker exec "$container" test -s /home/orca/.local/share/whatsapp-mcp/store/api-token \
+    || { echo "FALLO: el bridge no escribe en el store del volumen" >&2; exit 1; }
+  # Registrado por el entrypoint. `claude mcp list` arranca el servidor
+  # (bun + dependencias) y comprueba que responde al protocolo MCP.
+  mcp_list="$(docker exec -w /home/orca "$container" claude mcp list 2>&1 || true)"
+  wa_line="$(grep -E '^whatsapp:' <<<"$mcp_list" || true)"
+  [ -n "$wa_line" ] || { echo "FALLO: whatsapp no está registrado en claude" >&2; echo "$mcp_list" >&2; exit 1; }
+  [[ "$wa_line" == *whatsapp-mcp* && "$wa_line" == *Connected* ]] \
+    || { echo "FALLO: claude no conecta con el MCP de WhatsApp: ${wa_line}" >&2; exit 1; }
+  echo "    claude mcp list: ${wa_line}"
+  codex_list="$(docker exec -w /home/orca "$container" codex mcp list 2>&1 || true)"
+  grep -q '^whatsapp .*whatsapp-mcp' <<<"$codex_list" \
+    || { echo "FALLO: whatsapp no está registrado en codex" >&2; echo "$codex_list" >&2; exit 1; }
+  echo "    codex mcp list: whatsapp"
 fi
 
 # Las terminales de Orca son shells de login: /etc/profile reinicia el PATH.
 echo "==> comprobando el PATH en shells de login (como las terminales de Orca)"
 login_bins="orca-ide"
-[ "$check_agents" = true ] && login_bins="orca-ide claude codex gh"
+[ "$check_agents" = true ] && login_bins="orca-ide claude codex gh bun whatsapp-mcp whatsapp-pair"
 for shell in bash sh; do
   for bin in $login_bins; do
     found="$(docker exec "$container" "$shell" -lc "command -v ${bin}" 2>/dev/null || true)"

@@ -11,7 +11,10 @@ teléfono.
 - Imagen propia: `ghcr.io/srsergi0/orca-aislado` (amd64 + arm64), con un tag por
   cada versión de Orca (`1.4.290`) y `latest`. Variante con agentes: `-agents`.
 - Sigue las releases de Orca solo: un workflow diario construye, verifica y
-  publica cada versión nueva.
+  publica cada versión nueva (y reconstruye `-agents` con cada release nueva de
+  whatsapp-mcp).
+- La variante `-agents` trae Claude Code, Codex, gh y el
+  [MCP de WhatsApp](#whatsapp-mcp) registrado en ambos agentes.
 - El tarball se verifica con el `orca-server-sha256sums.txt` de la release.
 - Un único `compose.yaml` apto para Dockge, con usuario no root, raíz de solo
   lectura, sin capacidades y con límites de recursos.
@@ -171,7 +174,8 @@ Notas:
 
 La imagen base no trae agentes. Hay dos formas de tenerlos:
 
-1. **Variante publicada `-agents`** (Claude Code + Codex + gh, con Node 22):
+1. **Variante publicada `-agents`** (Claude Code + Codex + gh, con Node 22, y
+   el [MCP de WhatsApp](#whatsapp-mcp) ya registrado):
    `ORCA_TAG=latest-agents` en `.env`.
 2. **Build propio** eligiendo cuáles:
 
@@ -206,6 +210,108 @@ vía `/etc/profile.d/orca-path.sh`, porque `/etc/profile` lo reinicia. Las
 credenciales de los agentes (`~/.claude`, `~/.codex`, `~/.config/gh`) también
 viven en el volumen. Para cuentas gestionadas por Orca:
 `docker exec -it orca-main orca-ide account add --agent claude`.
+
+## WhatsApp MCP
+
+La variante `-agents` trae instalado el servidor MCP de WhatsApp
+[srsergi0/whatsapp-mcp](https://github.com/srsergi0/whatsapp-mcp) (servidor MCP
+en Bun + TypeScript y puente en Go con whatsmeow), ya registrado en Claude Code
+y Codex. Con él los agentes pueden leer y enviar mensajes, gestionar grupos,
+etc. ([herramientas](https://github.com/srsergi0/whatsapp-mcp/blob/main/docs/FUNCTIONS.md)).
+
+**Qué hay en la imagen:**
+
+| Qué | Dónde |
+| --- | --- |
+| Código de whatsapp-mcp (tag de la release, no `main`) + dependencias de Bun | `/opt/whatsapp-mcp` (root, solo lectura) |
+| Bridge y proxy precompilados de la release | `/opt/whatsapp-mcp/whatsapp-bridge/` |
+| Bun (fijado, `>= 1.4.4`) | `/opt/bun/bin/bun`, en el `PATH` también de las shells de login |
+| Lanzador del MCP (el comando que se registra) | `/usr/local/bin/whatsapp-mcp` |
+| Vinculación desde terminal | `/usr/local/bin/whatsapp-pair` |
+| Versión instalada | `/opt/whatsapp-mcp/IMAGE_VERSION` y etiqueta `io.github.srsergi0.whatsapp-mcp.version` |
+
+**Lo que escribe va al volumen.** La raíz es de solo lectura, así que la sesión
+de WhatsApp (claves del dispositivo vinculado), las bases de datos de
+mensajes, el token y el puerto de la API local y `bridge.log` viven en
+`/home/orca/.local/share/whatsapp-mcp/` (`store/` y `bridge.log`). La imagen
+enlaza ahí `whatsapp-bridge/store` y `whatsapp-bridge/bridge.log`, y el lanzador
+exporta `WHATSAPP_STORE_DIR`. Sobrevive a reinicios y a actualizaciones de la
+imagen, y entra en `make backup`. **Contiene la sesión de tu WhatsApp:** quien
+tenga el volumen (o un backup) puede leer y enviar mensajes en tu nombre.
+
+**Registro en los agentes.** La config de Claude Code (`~/.claude.json`) y Codex
+(`~/.codex/config.toml`) vive en el volumen, así que el entrypoint registra el
+MCP en el primer arranque, como `whatsapp` y con comando
+`/usr/local/bin/whatsapp-mcp`:
+
+- Si ya existe un servidor MCP con ese nombre, no lo toca.
+- Lo registra una sola vez (deja una marca `.registered-claude` /
+  `.registered-codex` en `~/.local/share/whatsapp-mcp/`): si lo quitas con
+  `claude mcp remove whatsapp` no vuelve a aparecer al reiniciar.
+- Para no registrarlo, o con otro nombre, añade al `environment:` del compose
+  `WHATSAPP_MCP_AUTOREGISTER: "false"` o `WHATSAPP_MCP_NAME: "otro"`.
+
+Comprueba que está: `claude mcp list` (debe salir `whatsapp: /usr/local/bin/whatsapp-mcp - ✔ Connected`)
+o `codex mcp list`.
+
+### Vincular el teléfono
+
+Desde una terminal de Orca en el servidor (o `docker exec -it orca-main bash -l`):
+
+```sh
+whatsapp-pair                # muestra un QR en la terminal
+whatsapp-pair 34600111222    # o un código de 8 dígitos para ese número
+```
+
+- **QR:** en el teléfono, *WhatsApp → Dispositivos vinculados → Vincular un
+  dispositivo* y escanea el QR de la terminal. Si la terminal es estrecha y el
+  QR sale cortado, agrándala o usa el código.
+- **Código:** *WhatsApp → Dispositivos vinculados → Vincular un dispositivo →
+  Vincular con el número de teléfono* e introduce el código. El número va en
+  formato internacional sin `+` ni espacios.
+
+`whatsapp-pair` para antes el bridge que el MCP hubiera arrancado en segundo
+plano (no pueden usar el store a la vez) y arranca el bridge en primer plano.
+Cuando el teléfono confirme la vinculación, sal con **Ctrl+C**: el MCP vuelve a
+arrancar el bridge en cuanto un agente lo usa. También se puede vincular desde
+el chat del agente con la herramienta `session_pair` (`phone="34600111222"`) y
+comprobarlo con `session_status` (`connected: true`, `logged_in: true`).
+
+### Actualizar
+
+El auto-updater de whatsapp-mcp está desactivado (`WHATSAPP_AUTO_UPDATE=0`):
+reescribe el código y los binarios en su sitio y `/opt` es de solo lectura. La
+herramienta `session_update` tampoco puede instalar nada. Se actualiza con la
+imagen: el workflow diario reconstruye y vuelve a publicar `X.Y.Z-agents` y
+`latest-agents` cuando hay una release nueva de whatsapp-mcp (además de cuando
+la hay de Orca), así que basta `docker compose pull && docker compose up -d`.
+La sesión de WhatsApp se conserva.
+
+### Build propio
+
+```sh
+make build-agents                                # última release de whatsapp-mcp
+make build-agents WHATSAPP_MCP_VERSION=v0.4.0    # una concreta
+```
+
+Build args: `INSTALL_WHATSAPP_MCP` (`false` por defecto; el CI lo activa en
+`-agents`), `WHATSAPP_MCP_VERSION` (`latest` por defecto o `vX.Y.Z`) y
+`BUN_VERSION`. Con `latest`, el Dockerfile resuelve la última release con la API
+de GitHub; `make` y el CI la resuelven antes para pasar un tag concreto, porque
+con el literal `latest` la caché de capas de Docker reutilizaría la versión
+anterior (con `docker build` a mano, pasa la versión o usa `--no-cache`).
+
+El build replica los pasos de `scripts/install.sh` de whatsapp-mcp sin
+ejecutarlo: baja el código fuente del tag de la release, el
+`whatsapp-mcp-bridge-linux-<arch>.tar.gz` verificado con su `checksums.txt`, Bun
+verificado con el `SHASUMS256.txt` de oven-sh/bun, y `bun install
+--frozen-lockfile --production`. El código fuente (tarball del tag) no tiene
+checksum publicado: se confía en GitHub igual que con `git clone`.
+
+**Por qué no va en la imagen base:** el MCP solo sirve con un agente que lo
+use, y la base no trae ninguno. Añadiría ~145 MB (Bun ~100 MB, bridge y proxy
+~23 MB, código y dependencias ~17 MB) que no aportan nada sin Claude Code o Codex. Un
+build propio de la base puede activarlo con `INSTALL_WHATSAPP_MCP=true`.
 
 ## Varias instancias
 
@@ -305,7 +411,10 @@ pueden actualizarlo**: se actualiza cambiando la imagen.
   mira cada día la última release de `stablyai/orca`. Si en ghcr.io no existe
   aún la imagen con ese tag, sube la versión por defecto del Dockerfile,
   construye amd64 y arm64, pasa la prueba de humo y publica `X.Y.Z`,
-  `X.Y.Z-agents`, `latest` y `latest-agents`. También se puede lanzar a mano
+  `X.Y.Z-agents`, `latest` y `latest-agents`. También mira la última release de
+  `srsergi0/whatsapp-mcp`: si la imagen `-agents` publicada trae otra versión
+  (etiqueta `io.github.srsergi0.whatsapp-mcp.version`), reconstruye y vuelve a
+  publicar los mismos tags. También se puede lanzar a mano
   (*Actions → update-orca → Run workflow*).
 
 ### Verificación del servidor

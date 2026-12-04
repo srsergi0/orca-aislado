@@ -3,8 +3,13 @@
 #
 #   * pull_request  -> build + prueba de humo, SIN publicar.
 #   * push a main   -> build + prueba de humo + publica la versión del Dockerfile.
-#   * workflow_call -> lo usa update-orca.yml para una release nueva.
+#   * workflow_call -> lo usa update-orca.yml para una release nueva (de Orca o
+#                      de whatsapp-mcp).
 #   * workflow_dispatch -> manual, con versión opcional.
+#
+# La variante -agents incluye WhatsApp MCP (srsergi0/whatsapp-mcp): `prepare`
+# resuelve su última release (o la pedida) a un tag concreto, que se pasa como
+# build arg y queda en la etiqueta io.github.srsergi0.whatsapp-mcp.version.
 #
 # Cada arquitectura se construye en un runner nativo (sin QEMU) y se sube por
 # digest; luego un job une ambos digests en un manifiesto multi-arch con tags.
@@ -22,6 +27,10 @@ on:
         description: "Versión de Orca (vX.Y.Z). Vacío = la del Dockerfile."
         required: false
         default: ""
+      whatsapp_mcp_version:
+        description: "Versión de whatsapp-mcp (vX.Y.Z). Vacío = última release."
+        required: false
+        default: ""
       publish:
         description: "Publicar en ghcr.io"
         type: boolean
@@ -33,6 +42,10 @@ on:
         required: false
         default: ""
       ref:
+        type: string
+        required: false
+        default: ""
+      whatsapp_mcp_version:
         type: string
         required: false
         default: ""
@@ -57,6 +70,7 @@ jobs:
       publish: ${{ steps.v.outputs.publish }}
       image: ${{ steps.v.outputs.image }}
       ref: ${{ steps.v.outputs.ref }}
+      whatsapp_mcp_version: ${{ steps.v.outputs.whatsapp_mcp_version }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -75,6 +89,8 @@ jobs:
           INPUT_VERSION: ${{ inputs.version }}
           EVENT: ${{ github.event_name }}
           INPUT_PUBLISH: ${{ inputs.publish }}
+          INPUT_WA_VERSION: ${{ inputs.whatsapp_mcp_version }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           default="$(sed -n 's/^ARG ORCA_VERSION=//p' Dockerfile | head -1)"
@@ -88,6 +104,10 @@ jobs:
           # `latest` solo se mueve si es la versión fijada en el Dockerfile
           # (update-orca.yml la sube al detectar una release nueva).
           latest=false; [ "$version" = "$default" ] && latest=true
+          # WhatsApp MCP: siempre un tag concreto (la caché de capas depende de él).
+          wa="${INPUT_WA_VERSION:-latest}"
+          [ "$wa" = latest ] && wa="$(gh api repos/srsergi0/whatsapp-mcp/releases/latest --jq .tag_name)"
+          [[ "$wa" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "versión de whatsapp-mcp inválida: $wa"; exit 1; }
           {
             echo "version=$version"
             echo "tag=${version#v}"
@@ -95,6 +115,7 @@ jobs:
             echo "publish=$publish"
             echo "image=ghcr.io/${GITHUB_REPOSITORY,,}"
             echo "ref=$(git rev-parse HEAD)"
+            echo "whatsapp_mcp_version=$wa"
           } | tee -a "$GITHUB_OUTPUT"
 
   build:
@@ -133,6 +154,14 @@ jobs:
               echo "INSTALL_CLAUDE=true"
               echo "INSTALL_CODEX=true"
               echo "INSTALL_GH=true"
+              echo "INSTALL_WHATSAPP_MCP=true"
+              echo "WHATSAPP_MCP_VERSION=${{ needs.prepare.outputs.whatsapp_mcp_version }}"
+            fi
+            echo "EOF"
+            echo "labels<<EOF"
+            echo "org.opencontainers.image.revision=${{ needs.prepare.outputs.ref }}"
+            if [ "${{ matrix.variant }}" = agents ]; then
+              echo "io.github.srsergi0.whatsapp-mcp.version=${{ needs.prepare.outputs.whatsapp_mcp_version }}"
             fi
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
@@ -167,8 +196,7 @@ jobs:
           context: .
           platforms: linux/${{ matrix.arch }}
           build-args: ${{ steps.args.outputs.args }}
-          labels: |
-            org.opencontainers.image.revision=${{ needs.prepare.outputs.ref }}
+          labels: ${{ steps.args.outputs.labels }}
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=${{ matrix.variant }}-${{ matrix.arch }}
 
