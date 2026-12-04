@@ -200,7 +200,9 @@ docker exec -it orca-main npm install -g @anthropic-ai/claude-code@latest @opena
 `npm install -g` escribe en `~/.local` (en el volumen; `NPM_CONFIG_PREFIX`), que
 va antes que `/opt/agents/bin` en el `PATH`, así que funciona con la raíz en solo
 lectura y sobrevive a reinicios. El auto-updater de Claude Code usa la misma
-ruta. Para `gh`, deja un binario más nuevo en `/home/orca/.local/bin`. Las
+ruta. Para `gh`, deja un binario más nuevo en `/home/orca/.local/bin`. El
+mismo `PATH` se aplica en las shells de login (las terminales que abre Orca)
+vía `/etc/profile.d/orca-path.sh`, porque `/etc/profile` lo reinicia. Las
 credenciales de los agentes (`~/.claude`, `~/.codex`, `~/.config/gh`) también
 viven en el volumen. Para cuentas gestionadas por Orca:
 `docker exec -it orca-main orca-ide account add --agent claude`.

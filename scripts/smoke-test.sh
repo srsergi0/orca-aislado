@@ -116,4 +116,16 @@ if [ "$check_agents" = true ]; then
   done
 fi
 
+# Las terminales de Orca son shells de login: /etc/profile reinicia el PATH.
+echo "==> comprobando el PATH en shells de login (como las terminales de Orca)"
+login_bins="orca-ide"
+[ "$check_agents" = true ] && login_bins="orca-ide claude codex gh"
+for shell in bash sh; do
+  for bin in $login_bins; do
+    found="$(docker exec "$container" "$shell" -lc "command -v ${bin}" 2>/dev/null || true)"
+    [ -n "$found" ] || { echo "FALLO: '${shell} -lc' no encuentra ${bin}" >&2; exit 1; }
+    echo "    ${shell} -l: ${bin} -> ${found}"
+  done
+done
+
 echo "OK: prueba de humo superada"
