@@ -4,7 +4,8 @@
 #
 #   scripts/new-instance.sh NOMBRE PUERTO        (o: make new NAME=... PORT=...)
 #
-# Genera instances/NOMBRE/compose.yaml y instances/NOMBRE/.env. Cada instancia
+# Genera instances/NOMBRE/compose.yaml y instances/NOMBRE/.env (más el
+# complemento opcional de gVisor). Cada instancia
 # tiene su propio contenedor (orca-NOMBRE), volumen (orca-NOMBRE-home) y red
 # (orca-NOMBRE-net), así que no comparten estado ni credenciales.
 #
@@ -25,7 +26,7 @@ dir="${root}/instances/${name}"
 [ ! -e "$dir" ] || { echo "FATAL: ${dir#"$root"/} ya existe" >&2; exit 1; }
 
 # Avisar si otra instancia ya usa ese puerto.
-if grep -lsx "ORCA_HOST_PORT=${port}" "${root}"/instances/*/.env "${root}/.env" 2>/dev/null | grep -q .; then
+if [ -n "$(grep -lsx "ORCA_HOST_PORT=${port}" "${root}"/instances/*/.env "${root}/.env" 2>/dev/null || true)" ]; then
   echo "FATAL: el puerto ${port} ya lo usa otra instancia:" >&2
   grep -lsx "ORCA_HOST_PORT=${port}" "${root}"/instances/*/.env "${root}/.env" >&2
   exit 1
@@ -35,6 +36,10 @@ mkdir -p "$dir"
 # El valor por defecto de ORCA_INSTANCE pasa a ser NOMBRE: aunque se pierda el
 # .env, el compose sigue apuntando a su propio contenedor, volumen y red.
 sed "s/\${ORCA_INSTANCE:-main}/\${ORCA_INSTANCE:-${name}}/g" "${root}/compose.yaml" >"${dir}/compose.yaml"
+# Complemento opcional para gVisor (ORCA_RUNTIME=runsc); ver README.
+cp "${root}/compose.gvisor.yaml" "${dir}/compose.gvisor.yaml"
+mkdir -p "${dir}/gvisor"
+cp "${root}/gvisor/resolv.conf" "${dir}/gvisor/resolv.conf"
 sed -e "s/^ORCA_INSTANCE=.*/ORCA_INSTANCE=${name}/" \
     -e "s/^ORCA_HOST_PORT=.*/ORCA_HOST_PORT=${port}/" \
     "${root}/.env.example" >"${dir}/.env"

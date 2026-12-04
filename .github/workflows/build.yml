@@ -67,6 +67,7 @@ jobs:
           shellcheck entrypoint.sh scripts/*.sh
           cp .env.example .env
           docker compose -f compose.yaml config -q
+          ORCA_RUNTIME=runsc docker compose -f compose.yaml -f compose.gvisor.yaml config -q
           rm .env
 
       - id: v

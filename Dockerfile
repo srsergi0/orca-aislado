@@ -169,6 +169,21 @@ RUN set -eux; \
     test -z "$(find "/home/${ORCA_USER}" ! -user "${PUID}" -print -quit)"; \
     ls -la /opt/agents/bin
 
+# Las terminales que abre Orca son shells de login: /etc/profile de Debian
+# reinicia el PATH y se perderían /opt/agents/bin, /opt/orca-server/bin y
+# ~/.local/bin. Se vuelven a poner con el mismo orden que el ENV de la imagen.
+COPY <<'EOF' /etc/profile.d/orca-path.sh
+# orca-aislado: PATH de la imagen también en shells de login.
+for orca_path_dir in /opt/agents/bin /opt/orca-server/bin "${HOME:-/home/orca}/.local/bin"; do
+  case ":${PATH}:" in
+    *":${orca_path_dir}:"*) ;;
+    *) PATH="${orca_path_dir}:${PATH}" ;;
+  esac
+done
+unset orca_path_dir
+export PATH
+EOF
+
 COPY --from=fetch /opt/orca-server /opt/orca-server
 COPY LICENSE NOTICE /usr/share/licenses/orca-aislado/
 

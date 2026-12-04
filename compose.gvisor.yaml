@@ -1,0 +1,16 @@
+# orca-aislado — complemento para correr con gVisor (runsc). Ver README.md,
+# sección "gVisor".
+#
+# Se activa en el .env (también vale para Dockge):
+#
+#   ORCA_RUNTIME=runsc
+#   COMPOSE_FILE=compose.yaml:compose.gvisor.yaml
+#
+# Bajo gVisor el DNS interno de Docker (127.0.0.11) no responde en una red
+# bridge propia, así que se monta un resolv.conf fijo en solo lectura.
+
+services:
+  orca:
+    runtime: ${ORCA_RUNTIME:-runsc}
+    volumes:
+      - ${ORCA_RESOLV_CONF:-./gvisor/resolv.conf}:/etc/resolv.conf:ro
