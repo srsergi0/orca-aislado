@@ -140,8 +140,9 @@ build_runtime_root() {
   mirror_dir "${src}/orcad"         "${dst}/orcad"         out orcad-server.js
   mirror_dir "${src}/orcad/out"     "${dst}/orcad/out"     cli package.json
   mirror_dir "${src}/orcad/out/cli" "${dst}/orcad/out/cli" index.js
-  [ -f "${dst}/orcad/orcad-server.js" ] && [ -f "${dst}/orcad/out/cli/index.js" ] \
-    || fail "la estructura de ${src} no es la esperada (¿cambió el paquete de Orca?)"
+  if [ ! -f "${dst}/orcad/orcad-server.js" ] || [ ! -f "${dst}/orcad/out/cli/index.js" ]; then
+    fail "la estructura de ${src} no es la esperada (¿cambió el paquete de Orca?)"
+  fi
 }
 
 build_runtime_root
