@@ -1,0 +1,111 @@
+# Sigue las releases de stablyai/orca. A diario (y a mano) mira la última
+# release; si en ghcr.io no existe aún la imagen con ese tag:
+#   1. comprueba que la release publica el servidor solo-Linux y sus checksums,
+#   2. sube la versión por defecto del Dockerfile y hace commit en main,
+#   3. llama a build.yml: construye, verifica el tarball con
+#      orca-server-sha256sums.txt, pasa la prueba de humo y publica.
+#
+# Los commits hechos con GITHUB_TOKEN no disparan otros workflows, por eso el
+# build se invoca aquí directamente.
+
+name: update-orca
+
+on:
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Versión concreta (vX.Y.Z). Vacío = última release."
+        required: false
+        default: ""
+      force:
+        description: "Reconstruir aunque la imagen ya exista"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-orca
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: read
+    outputs:
+      build: ${{ steps.check.outputs.build }}
+      version: ${{ steps.check.outputs.version }}
+      ref: ${{ steps.commit.outputs.ref }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_VERSION: ${{ inputs.version }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          version="${INPUT_VERSION:-$(gh api repos/stablyai/orca/releases/latest --jq .tag_name)}"
+          [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "tag inesperado: $version"; exit 1; }
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          build=false
+          for t in "${version#v}" "${version#v}-agents"; do
+            if ! docker buildx imagetools inspect "${image}:${t}" >/dev/null 2>&1; then
+              echo "no existe ${image}:${t}"; build=true
+            fi
+          done
+          [ "$FORCE" = true ] && build=true
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "versión $version, build=$build"
+
+      - name: Versión por defecto
+        id: commit
+        if: steps.check.outputs.build == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          assets="$(gh api "repos/stablyai/orca/releases/tags/${VERSION}" --jq '.assets[].name')"
+          for a in orca-server-linux-x64.tar.gz orca-server-linux-arm64.tar.gz orca-server-sha256sums.txt; do
+            grep -qx "$a" <<<"$assets" || { echo "la release ${VERSION} no publica ${a}"; exit 1; }
+          done
+          # Solo se sube el valor por defecto si la versión es más nueva.
+          current="$(sed -n 's/^ARG ORCA_VERSION=//p' Dockerfile | head -1)"
+          if [ "$(printf '%s\n%s\n' "$current" "$VERSION" | sort -V | tail -1)" = "$VERSION" ]; then
+            sed -i "s/^ARG ORCA_VERSION=.*/ARG ORCA_VERSION=${VERSION}/" Dockerfile
+          fi
+          if [ -n "$(git status --porcelain)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add Dockerfile
+            git commit -m "Orca ${VERSION}: versión por defecto"
+            git push origin HEAD
+          fi
+          echo "ref=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/build.yml
+    with:
+      version: ${{ needs.check.outputs.version }}
+      ref: ${{ needs.check.outputs.ref }}
+      publish: true
