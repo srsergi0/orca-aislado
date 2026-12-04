@@ -1,0 +1,232 @@
+# Construye la imagen (amd64 + arm64, variantes base y -agents), pasa la prueba
+# de humo en cada arquitectura y, si toca, publica en ghcr.io.
+#
+#   * pull_request  -> build + prueba de humo, SIN publicar.
+#   * push a main   -> build + prueba de humo + publica la versión del Dockerfile.
+#   * workflow_call -> lo usa update-orca.yml para una release nueva.
+#   * workflow_dispatch -> manual, con versión opcional.
+#
+# Cada arquitectura se construye en un runner nativo (sin QEMU) y se sube por
+# digest; luego un job une ambos digests en un manifiesto multi-arch con tags.
+
+name: build
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Versión de Orca (vX.Y.Z). Vacío = la del Dockerfile."
+        required: false
+        default: ""
+      publish:
+        description: "Publicar en ghcr.io"
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: false
+        default: ""
+      ref:
+        type: string
+        required: false
+        default: ""
+      publish:
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.event_name }}-${{ github.ref }}-${{ inputs.version }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      tag: ${{ steps.v.outputs.tag }}
+      latest: ${{ steps.v.outputs.latest }}
+      publish: ${{ steps.v.outputs.publish }}
+      image: ${{ steps.v.outputs.image }}
+      ref: ${{ steps.v.outputs.ref }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Lint (shellcheck + compose)
+        run: |
+          shellcheck entrypoint.sh scripts/*.sh
+          cp .env.example .env
+          docker compose -f compose.yaml config -q
+          rm .env
+
+      - id: v
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          EVENT: ${{ github.event_name }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
+        run: |
+          set -euo pipefail
+          default="$(sed -n 's/^ARG ORCA_VERSION=//p' Dockerfile | head -1)"
+          version="${INPUT_VERSION:-$default}"
+          [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "versión inválida: $version"; exit 1; }
+          test -s "checksums/${version}.sha256" || { echo "falta checksums/${version}.sha256"; exit 1; }
+          case "$EVENT" in
+            pull_request) publish=false ;;
+            push)         publish=true ;;
+            *)            publish="${INPUT_PUBLISH:-false}" ;;
+          esac
+          # `latest` solo se mueve si es la versión fijada en el Dockerfile
+          # (update-orca.yml la sube al detectar una release nueva).
+          latest=false; [ "$version" = "$default" ] && latest=true
+          {
+            echo "version=$version"
+            echo "tag=${version#v}"
+            echo "latest=$latest"
+            echo "publish=$publish"
+            echo "image=ghcr.io/${GITHUB_REPOSITORY,,}"
+            echo "ref=$(git rev-parse HEAD)"
+          } | tee -a "$GITHUB_OUTPUT"
+
+  build:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+        variant: [base, agents]
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ${{ needs.prepare.outputs.image }}
+      LOCAL: orca-aislado:ci-${{ matrix.variant }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build args
+        id: args
+        run: |
+          {
+            echo "args<<EOF"
+            echo "ORCA_VERSION=${{ needs.prepare.outputs.version }}"
+            if [ "${{ matrix.variant }}" = agents ]; then
+              echo "INSTALL_CLAUDE=true"
+              echo "INSTALL_CODEX=true"
+              echo "INSTALL_GH=true"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build (local, para la prueba de humo)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          build-args: ${{ steps.args.outputs.args }}
+          load: true
+          tags: ${{ env.LOCAL }}
+          cache-from: type=gha,scope=${{ matrix.variant }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.variant }}-${{ matrix.arch }}
+
+      - name: Prueba de humo
+        run: scripts/smoke-test.sh "$LOCAL" ${{ matrix.variant == 'agents' && '--agents' || '' }}
+
+      - name: Login en ghcr.io
+        if: needs.prepare.outputs.publish == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push por digest
+        id: push
+        if: needs.prepare.outputs.publish == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          build-args: ${{ steps.args.outputs.args }}
+          labels: |
+            org.opencontainers.image.revision=${{ needs.prepare.outputs.ref }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=${{ matrix.variant }}-${{ matrix.arch }}
+
+      - name: Guardar digest
+        if: needs.prepare.outputs.publish == 'true'
+        run: |
+          mkdir -p /tmp/digests
+          touch "/tmp/digests/${DIGEST#sha256:}"
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+
+      - uses: actions/upload-artifact@v4
+        if: needs.prepare.outputs.publish == 'true'
+        with:
+          name: digests-${{ matrix.variant }}-${{ matrix.arch }}
+          path: /tmp/digests/*
+          retention-days: 1
+
+  publish:
+    needs: [prepare, build]
+    if: needs.prepare.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        variant: [base, agents]
+    env:
+      IMAGE: ${{ needs.prepare.outputs.image }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: digests-${{ matrix.variant }}-*
+          merge-multiple: true
+          path: /tmp/digests
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Crear manifiesto multi-arch y tags
+        working-directory: /tmp/digests
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          LATEST: ${{ needs.prepare.outputs.latest }}
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          set -euo pipefail
+          suffix=""; [ "$VARIANT" = agents ] && suffix="-agents"
+          tags=(-t "${IMAGE}:${TAG}${suffix}")
+          [ "$LATEST" = true ] && tags+=(-t "${IMAGE}:latest${suffix}")
+          sources=()
+          for d in *; do sources+=("${IMAGE}@sha256:${d}"); done
+          [ "${#sources[@]}" -eq 2 ] || { echo "se esperaban 2 digests, hay ${#sources[@]}"; exit 1; }
+          docker buildx imagetools create "${tags[@]}" "${sources[@]}"
+          docker buildx imagetools inspect "${IMAGE}:${TAG}${suffix}"

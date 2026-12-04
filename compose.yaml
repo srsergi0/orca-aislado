@@ -1,0 +1,75 @@
+# orca-aislado — un único compose apto para Dockge.
+#
+#   cp .env.example .env     # edita ORCA_PAIRING_ADDRESS y ORCA_BIND_IP
+#   docker compose up -d
+#   make pair                # o: scripts/pair.sh main
+#
+# Todo lo que Orca guarda (estado, claves de emparejamiento, worktrees y repos)
+# vive en UN volumen con nombre montado en /home/orca. No se monta ninguna ruta
+# del host ni el socket de Docker. Ver README.md.
+#
+# ORCA_INSTANCE da nombre propio al contenedor, al volumen y a la red; así varias
+# instancias (scripts/new-instance.sh) no se pisan entre sí.
+
+services:
+  orca:
+    image: ${ORCA_IMAGE:-ghcr.io/srsergi0/orca-aislado}:${ORCA_TAG:-latest}
+    container_name: orca-${ORCA_INSTANCE:-main}
+    restart: unless-stopped
+    # Reaper de zombis (Electron deja procesos hijos) y reenvío de SIGTERM.
+    init: true
+    stop_grace_period: 30s
+
+    # Usuario sin privilegios (el de la imagen, uid/gid 1000).
+    user: "1000:1000"
+
+    ports:
+      # IP_de_bind:puerto_host:puerto_contenedor. Por defecto solo 127.0.0.1.
+      # NO lo abras a Internet: es ws:// sin TLS. Usa la IP de Tailscale/VPN.
+      - "${ORCA_BIND_IP:-127.0.0.1}:${ORCA_HOST_PORT:-6768}:6768"
+
+    environment:
+      ORCA_PORT: "6768"
+      # Para construir la URL anunciada con el puerto que ve el cliente.
+      ORCA_HOST_PORT: "${ORCA_HOST_PORT:-6768}"
+      # Dirección que marcan los clientes (no es la de bind): IP de Tailscale,
+      # nombre DNS o URL completa de un proxy con TLS.
+      ORCA_PAIRING_ADDRESS: "${ORCA_PAIRING_ADDRESS:-127.0.0.1}"
+      ORCA_EXTRA_ARGS: "${ORCA_EXTRA_ARGS:-}"
+
+    volumes:
+      - orca-home:/home/orca
+
+    networks:
+      - orca
+
+    # --- Hardening -------------------------------------------------------
+    read_only: true
+    tmpfs:
+      # Log de Orca, sockets de Xvfb (/tmp/.X11-unix) y temporales de Electron.
+      - /tmp:rw,nosuid,nodev,size=${ORCA_TMP_SIZE:-512m},mode=1777
+    # Memoria compartida de Chromium (el /dev/shm por defecto, 64 MB, se queda corto).
+    shm_size: ${ORCA_SHM_SIZE:-256m}
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${ORCA_MEM_LIMIT:-4g}
+    cpus: ${ORCA_CPUS:-2}
+    pids_limit: ${ORCA_PIDS_LIMIT:-1024}
+
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/orca-healthcheck"]
+      interval: 15s
+      timeout: 10s
+      start_period: 90s
+      retries: 3
+
+volumes:
+  orca-home:
+    name: orca-${ORCA_INSTANCE:-main}-home
+
+networks:
+  orca:
+    name: orca-${ORCA_INSTANCE:-main}-net
+    driver: bridge

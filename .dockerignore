@@ -1,0 +1,9 @@
+# Contexto mínimo: solo lo que usa el Dockerfile.
+*
+!Dockerfile
+!entrypoint.sh
+!scripts/healthcheck.sh
+!scripts/pairing-url.sh
+!checksums/
+!LICENSE
+!NOTICE
