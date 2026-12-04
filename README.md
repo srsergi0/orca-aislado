@@ -48,7 +48,7 @@ Qué te da el contenedor tal como viene en `compose.yaml`:
 | Usuario sin privilegios | `user: 1000:1000`, nunca root |
 | Sin capacidades de Linux | `cap_drop: [ALL]` |
 | Sin escalada (setuid, etc.) | `security_opt: no-new-privileges:true` |
-| Raíz de solo lectura | `read_only: true`; solo escriben `/tmp` (tmpfs) y `/home/orca` (volumen) |
+| Raíz de solo lectura | `read_only: true`; solo escriben `/tmp` (tmpfs) y `/home/orca` (volumen). orcad arranca desde un espejo en `/tmp/orca-server` (enlaces a `/opt/orca-server` más sus puntos de entrada copiados, ~26 MB) porque necesita poder escribir en su directorio de instalación |
 | Red propia | una red bridge por instancia (`orca-<NOMBRE>-net`) |
 | Límites | `mem_limit`, `cpus`, `pids_limit` configurables en `.env` |
 | Nada del host | ni socket de Docker ni rutas del host montadas por defecto |

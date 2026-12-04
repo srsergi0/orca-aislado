@@ -25,7 +25,7 @@ dir="${root}/instances/${name}"
 [ ! -e "$dir" ] || { echo "FATAL: ${dir#"$root"/} ya existe" >&2; exit 1; }
 
 # Avisar si otra instancia ya usa ese puerto.
-if grep -lsx "ORCA_HOST_PORT=${port}" "${root}"/instances/*/.env "${root}/.env" 2>/dev/null | grep -q .; then
+if [ -n "$(grep -lsx "ORCA_HOST_PORT=${port}" "${root}"/instances/*/.env "${root}/.env" 2>/dev/null || true)" ]; then
   echo "FATAL: el puerto ${port} ya lo usa otra instancia:" >&2
   grep -lsx "ORCA_HOST_PORT=${port}" "${root}"/instances/*/.env "${root}/.env" >&2
   exit 1

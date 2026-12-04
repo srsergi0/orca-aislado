@@ -100,10 +100,58 @@ fi
 exec > >(tee -a "$ORCA_LOG_FILE")
 exec 2> >(tee -a "$ORCA_LOG_FILE" >&2)
 
+# --- raíz de ejecución escribible en /tmp ------------------------------------
+#
+# orcad toma como "install root" el directorio real de su script
+# (dirname(realpath(argv[1]))) y ahí sondea con unlink() un fichero
+# .orcad-stop-request. Con /opt en solo lectura ese unlink falla con EROFS
+# (aunque el fichero no exista) y orcad lo registra como petición de parada
+# rechazada. Se monta un espejo en /tmp: enlaces simbólicos a todo lo de la
+# imagen salvo los puntos de entrada que deciden ese directorio (el lanzador,
+# el CLI y orcad-server.js, ~26 MB), que se copian. Así orcad nunca escribe en
+# /opt. Ni el binario de Node ni los módulos nativos se copian: /tmp puede ser
+# noexec.
+ORCA_RUNTIME_ROOT="${ORCA_RUNTIME_ROOT:-/tmp/orca-server}"
+case "$ORCA_RUNTIME_ROOT" in
+  /tmp/?*) ;;
+  *) fail "ORCA_RUNTIME_ROOT debe estar bajo /tmp (vale '${ORCA_RUNTIME_ROOT}')" ;;
+esac
+
+mirror_dir() {  # mirror_dir ORIGEN DESTINO [nombres a copiar...]
+  local src="$1" dst="$2" entry name; shift 2
+  mkdir -p "$dst"
+  for entry in "$src"/* "$src"/.[!.]*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    name="${entry##*/}"
+    if [[ " $* " == *" ${name} "* ]]; then
+      [ -d "$entry" ] || cp -p "$entry" "${dst}/${name}"
+    else
+      ln -s "$entry" "${dst}/${name}"
+    fi
+  done
+}
+
+build_runtime_root() {
+  local src="$ORCA_SERVER_DIR" dst="$ORCA_RUNTIME_ROOT"
+  rm -rf "$dst"
+  mkdir -m 0755 "$dst"
+  mirror_dir "$src"                 "$dst"                 bin orcad
+  mirror_dir "${src}/bin"           "${dst}/bin"           orca-ide
+  mirror_dir "${src}/orcad"         "${dst}/orcad"         out orcad-server.js
+  mirror_dir "${src}/orcad/out"     "${dst}/orcad/out"     cli package.json
+  mirror_dir "${src}/orcad/out/cli" "${dst}/orcad/out/cli" index.js
+  [ -f "${dst}/orcad/orcad-server.js" ] && [ -f "${dst}/orcad/out/cli/index.js" ] \
+    || fail "la estructura de ${src} no es la esperada (¿cambió el paquete de Orca?)"
+}
+
+build_runtime_root
+
 log "arrancando orcad $(cat "${ORCA_SERVER_DIR}/VERSION" 2>/dev/null || echo '?')"
 log "  puerto interno    : ${ORCA_PORT}"
 log "  puerto publicado  : ${ORCA_HOST_PORT}"
 log "  dirección anunciada: ${ORCA_PAIRING_ADDRESS}"
 log "  emparejar         : orca-pairing-url, o desde el host 'make pair' / 'make pair MOBILE=1'"
 
-exec "$ORCA_LAUNCHER" "${args[@]}"
+# Con `sh` delante: el lanzador copiado no necesita bit de ejecución en /tmp, y
+# como no es un enlace, resuelve su raíz a ORCA_RUNTIME_ROOT.
+exec /bin/sh "${ORCA_RUNTIME_ROOT}/bin/orca-ide" "${args[@]}"

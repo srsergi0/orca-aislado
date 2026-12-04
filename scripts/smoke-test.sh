@@ -82,8 +82,24 @@ case "$url" in
   orca://pair\?code=?*) echo "    ${url:0:40}..." ;;
   *) echo "FALLO: no hay URL de emparejamiento" >&2; exit 1 ;;
 esac
-docker logs "$container" 2>&1 | grep -q 'orca://pair?code=' || { echo "FALLO: la URL no aparece en los logs" >&2; exit 1; }
+# Los logs se capturan enteros antes de buscar: con pipefail, `docker logs | grep -q`
+# falla de forma intermitente (grep sale al primer acierto, docker logs recibe
+# SIGPIPE y el pipeline devuelve error aunque la URL esté).
+logs="$(docker logs "$container" 2>&1)"
+[[ "$logs" == *'orca://pair?code='* ]] || { echo "FALLO: la URL no aparece en los logs" >&2; exit 1; }
 (exec 3<>"/dev/tcp/127.0.0.1/${port}") 2>/dev/null || { echo "FALLO: el puerto publicado no responde" >&2; exit 1; }
+
+echo "==> comprobando que orcad no intenta escribir en la imagen"
+if [[ "$logs" == *EROFS* || "$logs" == *'refused stop request'* ]]; then
+  echo "FALLO: orcad intenta escribir en la raíz de solo lectura" >&2; exit 1
+fi
+orcad_args="$(docker exec "$container" ps -eo args | grep '[o]rcad-server.js' || true)"
+case "$orcad_args" in
+  */tmp/orca-server/orcad/orcad-server.js*) echo "    orcad corre desde /tmp/orca-server" ;;
+  *) echo "FALLO: orcad no corre desde /tmp/orca-server: ${orcad_args:-<no encontrado>}" >&2; exit 1 ;;
+esac
+docker exec "$container" test ! -e /opt/orca-server/orcad/.orcad-stop-request \
+  || { echo "FALLO: la imagen trae .orcad-stop-request" >&2; exit 1; }
 
 echo "==> comprobando 'orca-ide pair' (escritorio y --mobile) contra el orcad en marcha"
 for mode in "" "--mobile"; do
