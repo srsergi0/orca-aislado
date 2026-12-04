@@ -1,9 +1,13 @@
-# Sigue las releases de stablyai/orca. A diario (y a mano) mira la última
-# release; si en ghcr.io no existe aún la imagen con ese tag:
-#   1. comprueba que la release publica el servidor solo-Linux y sus checksums,
-#   2. sube la versión por defecto del Dockerfile y hace commit en main,
-#   3. llama a build.yml: construye, verifica el tarball con
-#      orca-server-sha256sums.txt, pasa la prueba de humo y publica.
+# Sigue las releases de stablyai/orca y de srsergi0/whatsapp-mcp. A diario (y a
+# mano) mira la última release de cada uno; reconstruye si en ghcr.io no existe
+# aún la imagen con el tag de esa versión de Orca, o si su variante -agents trae
+# otra versión de whatsapp-mcp (etiqueta io.github.srsergi0.whatsapp-mcp.version):
+#   1. comprueba que la release de Orca publica el servidor solo-Linux y sus
+#      checksums, y la de whatsapp-mcp los binarios Linux y checksums.txt,
+#   2. si Orca es más nueva, sube su versión por defecto en el Dockerfile y hace
+#      commit en main (whatsapp-mcp no se fija en el Dockerfile: va por argumento),
+#   3. llama a build.yml: construye, verifica las descargas con sus checksums,
+#      pasa la prueba de humo y publica (vuelve a publicar los mismos tags).
 #
 # Los commits hechos con GITHUB_TOKEN no disparan otros workflows, por eso el
 # build se invoca aquí directamente.
@@ -16,7 +20,11 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Versión concreta (vX.Y.Z). Vacío = última release."
+        description: "Versión concreta de Orca (vX.Y.Z). Vacío = última release."
+        required: false
+        default: ""
+      whatsapp_mcp_version:
+        description: "Versión concreta de whatsapp-mcp (vX.Y.Z). Vacío = última release."
         required: false
         default: ""
       force:
@@ -39,6 +47,7 @@ jobs:
     outputs:
       build: ${{ steps.check.outputs.build }}
       version: ${{ steps.check.outputs.version }}
+      whatsapp_mcp_version: ${{ steps.check.outputs.whatsapp_mcp_version }}
       ref: ${{ steps.commit.outputs.ref }}
     steps:
       - uses: actions/checkout@v4
@@ -55,11 +64,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           INPUT_VERSION: ${{ inputs.version }}
+          INPUT_WA_VERSION: ${{ inputs.whatsapp_mcp_version }}
           FORCE: ${{ inputs.force }}
         run: |
           set -euo pipefail
           version="${INPUT_VERSION:-$(gh api repos/stablyai/orca/releases/latest --jq .tag_name)}"
           [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "tag inesperado: $version"; exit 1; }
+          wa="${INPUT_WA_VERSION:-$(gh api repos/srsergi0/whatsapp-mcp/releases/latest --jq .tag_name)}"
+          [[ "$wa" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "tag de whatsapp-mcp inesperado: $wa"; exit 1; }
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
           build=false
           for t in "${version#v}" "${version#v}-agents"; do
@@ -67,10 +79,22 @@ jobs:
               echo "no existe ${image}:${t}"; build=true
             fi
           done
+          if [ "$build" = false ]; then
+            # Versión de whatsapp-mcp que trae la imagen -agents publicada.
+            current_wa="$(docker buildx imagetools inspect "${image}:${version#v}-agents" --format '{{json .Image}}' \
+              | jq -r '[.. | objects | .Labels? // empty | .["io.github.srsergi0.whatsapp-mcp.version"] // empty] | first // ""')"
+            if [ "$current_wa" != "$wa" ]; then
+              echo "${image}:${version#v}-agents trae whatsapp-mcp '${current_wa:-ninguno}', la última es ${wa}"
+              build=true
+            fi
+          fi
           [ "$FORCE" = true ] && build=true
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "build=$build" >> "$GITHUB_OUTPUT"
-          echo "versión $version, build=$build"
+          {
+            echo "version=$version"
+            echo "whatsapp_mcp_version=$wa"
+            echo "build=$build"
+          } >> "$GITHUB_OUTPUT"
+          echo "Orca $version, whatsapp-mcp $wa, build=$build"
 
       - name: Versión por defecto
         id: commit
@@ -78,11 +102,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.check.outputs.version }}
+          WA_VERSION: ${{ steps.check.outputs.whatsapp_mcp_version }}
         run: |
           set -euo pipefail
           assets="$(gh api "repos/stablyai/orca/releases/tags/${VERSION}" --jq '.assets[].name')"
           for a in orca-server-linux-x64.tar.gz orca-server-linux-arm64.tar.gz orca-server-sha256sums.txt; do
             grep -qx "$a" <<<"$assets" || { echo "la release ${VERSION} no publica ${a}"; exit 1; }
+          done
+          wa_assets="$(gh api "repos/srsergi0/whatsapp-mcp/releases/tags/${WA_VERSION}" --jq '.assets[].name')"
+          for a in whatsapp-mcp-bridge-linux-amd64.tar.gz whatsapp-mcp-bridge-linux-arm64.tar.gz checksums.txt; do
+            grep -qx "$a" <<<"$wa_assets" || { echo "la release ${WA_VERSION} de whatsapp-mcp no publica ${a}"; exit 1; }
           done
           # Solo se sube el valor por defecto si la versión es más nueva.
           current="$(sed -n 's/^ARG ORCA_VERSION=//p' Dockerfile | head -1)"
@@ -107,5 +136,6 @@ jobs:
     uses: ./.github/workflows/build.yml
     with:
       version: ${{ needs.check.outputs.version }}
+      whatsapp_mcp_version: ${{ needs.check.outputs.whatsapp_mcp_version }}
       ref: ${{ needs.check.outputs.ref }}
       publish: true

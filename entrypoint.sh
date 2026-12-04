@@ -147,6 +147,56 @@ build_runtime_root() {
 
 build_runtime_root
 
+# --- WhatsApp MCP (variante -agents) -----------------------------------------
+#
+# El código está en /opt/whatsapp-mcp (solo lectura); su estado vive en el
+# volumen. La config de Claude Code y Codex también vive en el volumen, así que
+# el registro se hace aquí y no en la imagen. Idempotente y sin pisar nada:
+#   * si ya hay un servidor MCP con ese nombre (en cualquier ámbito), no se toca;
+#   * una vez registrado, se deja una marca y no se vuelve a intentar, así que un
+#     `claude mcp remove whatsapp` del usuario se respeta tras reiniciar.
+# WHATSAPP_MCP_AUTOREGISTER=false lo desactiva; WHATSAPP_MCP_NAME cambia el nombre.
+WHATSAPP_MCP_DATA="${orca_home}/.local/share/whatsapp-mcp"
+
+register_whatsapp_mcp() {
+  local agent="$1" name="$2" marker="${WHATSAPP_MCP_DATA}/.registered-$1"
+  local -a get add
+  [ -e "$marker" ] && return 0
+  command -v "$agent" >/dev/null 2>&1 || return 0
+  case "$agent" in
+    claude) get=(claude mcp get "$name"); add=(claude mcp add -s user "$name" -- /usr/local/bin/whatsapp-mcp) ;;
+    codex)  get=(codex mcp get "$name");  add=(codex mcp add "$name" -- /usr/local/bin/whatsapp-mcp) ;;
+  esac
+  # Desde el home: `claude mcp get` también mira la config del proyecto actual.
+  if (cd "$orca_home" && timeout 60 "${get[@]}") >/dev/null 2>&1; then
+    log "WhatsApp MCP: '${name}' ya existe en ${agent}; no se modifica"
+  elif (cd "$orca_home" && timeout 60 "${add[@]}") >/dev/null 2>&1; then
+    log "WhatsApp MCP: registrado en ${agent} como '${name}'"
+  else
+    log "AVISO: no se pudo registrar WhatsApp MCP en ${agent} (se reintentará al reiniciar)"
+    return 0
+  fi
+  : >"$marker"
+}
+
+setup_whatsapp_mcp() {
+  [ -x /usr/local/bin/whatsapp-mcp ] && [ -d /opt/whatsapp-mcp ] || return 0
+  if ! (umask 077 && mkdir -p "${WHATSAPP_MCP_DATA}/store"); then
+    log "AVISO: no se puede crear ${WHATSAPP_MCP_DATA}; WhatsApp MCP no funcionará"
+    return 0
+  fi
+  # El auto-updater de whatsapp-mcp lee la versión instalada de aquí; la manda
+  # la imagen (se actualiza cambiando la imagen).
+  cp /opt/whatsapp-mcp/IMAGE_VERSION "${WHATSAPP_MCP_DATA}/store/installed-version" 2>/dev/null || true
+  log "WhatsApp MCP $(cat /opt/whatsapp-mcp/IMAGE_VERSION 2>/dev/null || echo '?'); datos en ${WHATSAPP_MCP_DATA}"
+  [ "${WHATSAPP_MCP_AUTOREGISTER:-true}" = "true" ] || return 0
+  local name="${WHATSAPP_MCP_NAME:-whatsapp}"
+  register_whatsapp_mcp claude "$name"
+  register_whatsapp_mcp codex "$name"
+}
+
+setup_whatsapp_mcp
+
 log "arrancando orcad $(cat "${ORCA_SERVER_DIR}/VERSION" 2>/dev/null || echo '?')"
 log "  puerto interno    : ${ORCA_PORT}"
 log "  puerto publicado  : ${ORCA_HOST_PORT}"

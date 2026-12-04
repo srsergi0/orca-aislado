@@ -60,7 +60,107 @@ RUN set -eux; \
 
 
 # ---------------------------------------------------------------------------
-# Etapa 2 — imagen final
+# Etapa 2 — WhatsApp MCP (srsergi0/whatsapp-mcp) y Bun, opcional
+# ---------------------------------------------------------------------------
+# Replica los pasos de su scripts/install.sh de forma reproducible (sin
+# `curl | bash`): código fuente del tag de la release (no de main), binarios
+# precompilados del bridge verificados con checksums.txt, Bun fijado y
+# verificado con SHASUMS256.txt, y `bun install --frozen-lockfile`. Se ejecuta
+# en la plataforma de destino porque corre `bun install`; el CI usa runners
+# nativos. Todo queda en /out, que la etapa final copia sobre /: vacío si
+# INSTALL_WHATSAPP_MCP=false.
+FROM debian:${DEBIAN_VERSION}-slim AS whatsapp
+
+ARG INSTALL_WHATSAPP_MCP=false
+# `latest` o una versión concreta (vX.Y.Z). El CI resuelve `latest` antes de
+# construir para que la caché de capas no se quede con una versión vieja.
+ARG WHATSAPP_MCP_VERSION=latest
+ARG WHATSAPP_MCP_REPO=srsergi0/whatsapp-mcp
+# whatsapp-mcp exige Bun >= 1.4.4.
+ARG BUN_VERSION=1.4.5
+ARG TARGETARCH
+
+SHELL ["/bin/bash", "-eo", "pipefail", "-c"]
+
+COPY scripts/whatsapp-mcp.sh scripts/whatsapp-pair.sh /tmp/wa-scripts/
+
+RUN set -eux; \
+    mkdir -p /out; \
+    if [ "${INSTALL_WHATSAPP_MCP}" != "true" ]; then exit 0; fi; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends ca-certificates curl unzip; \
+    rm -rf /var/lib/apt/lists/*; \
+    case "${TARGETARCH:-amd64}" in \
+      amd64) wa_arch=amd64; bun_zip=bun-linux-x64-baseline ;; \
+      arm64) wa_arch=arm64; bun_zip=bun-linux-aarch64 ;; \
+      *) echo "FATAL: TARGETARCH no soportada: '${TARGETARCH:-}'" >&2; exit 1 ;; \
+    esac; \
+    dl() { curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors "$@"; }; \
+    # --- Bun -----------------------------------------------------------------
+    # x64 "baseline": no exige AVX2 (VPS con CPUs antiguas).
+    printf '%s\n%s\n' 1.4.4 "${BUN_VERSION}" | sort -V -C \
+      || { echo "FATAL: BUN_VERSION=${BUN_VERSION} < 1.4.4 (lo exige whatsapp-mcp)" >&2; exit 1; }; \
+    mkdir /tmp/bun && cd /tmp/bun; \
+    dl -O "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/${bun_zip}.zip"; \
+    dl -O "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/SHASUMS256.txt"; \
+    grep -q "  ${bun_zip}.zip\$" SHASUMS256.txt \
+      || { echo "FATAL: SHASUMS256.txt no tiene entrada para ${bun_zip}.zip" >&2; exit 1; }; \
+    grep "  ${bun_zip}.zip\$" SHASUMS256.txt | sha256sum --check --strict -; \
+    unzip -q "${bun_zip}.zip"; \
+    install -D -m 0755 "${bun_zip}/bun" /out/opt/bun/bin/bun; \
+    test "$(/out/opt/bun/bin/bun --version)" = "${BUN_VERSION}"; \
+    # --- versión de whatsapp-mcp ---------------------------------------------
+    tag="${WHATSAPP_MCP_VERSION}"; \
+    if [ "${tag}" = latest ]; then \
+      # API de GitHub; si falla (límite de peticiones sin token), la redirección
+      # de /releases/latest da el mismo tag.
+      tag="$(dl -H 'Accept: application/vnd.github+json' \
+               "https://api.github.com/repos/${WHATSAPP_MCP_REPO}/releases/latest" \
+             | sed -n 's/^ *"tag_name": *"\([^"]*\)".*/\1/p' | head -n1)" || tag=""; \
+      if [ -z "${tag}" ]; then \
+        tag="$(curl -fsSI -o /dev/null -w '%{redirect_url}' \
+                 "https://github.com/${WHATSAPP_MCP_REPO}/releases/latest" | sed 's#.*/tag/##')"; \
+      fi; \
+    fi; \
+    [[ "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+      || { echo "FATAL: versión de whatsapp-mcp inválida: '${tag}'" >&2; exit 1; }; \
+    echo "whatsapp-mcp ${tag}"; \
+    # --- código fuente del mismo tag -----------------------------------------
+    mkdir /tmp/wa && cd /tmp/wa; \
+    dl -o src.tar.gz "https://github.com/${WHATSAPP_MCP_REPO}/archive/refs/tags/${tag}.tar.gz"; \
+    mkdir -p /out/opt/whatsapp-mcp; \
+    tar -xzf src.tar.gz -C /out/opt/whatsapp-mcp --strip-components=1 --no-same-owner; \
+    app=/out/opt/whatsapp-mcp; \
+    test -f "${app}/whatsapp-mcp-bun/index.ts"; \
+    test -f "${app}/whatsapp-mcp-bun/bun.lock"; \
+    # --- bridge precompilado, verificado con checksums.txt -------------------
+    archive="whatsapp-mcp-bridge-linux-${wa_arch}.tar.gz"; \
+    base="https://github.com/${WHATSAPP_MCP_REPO}/releases/download/${tag}"; \
+    dl -O "${base}/${archive}"; \
+    dl -O "${base}/checksums.txt"; \
+    grep -q "  ${archive}\$" checksums.txt \
+      || { echo "FATAL: checksums.txt no tiene entrada para ${archive}" >&2; exit 1; }; \
+    grep "  ${archive}\$" checksums.txt | sha256sum --check --strict -; \
+    tar -xzf "${archive}" -C "${app}/whatsapp-bridge" --no-same-owner whatsapp-bridge whatsapp-mcp-proxy; \
+    chmod 0755 "${app}/whatsapp-bridge/whatsapp-bridge" "${app}/whatsapp-bridge/whatsapp-mcp-proxy"; \
+    # --- dependencias de Bun -------------------------------------------------
+    cd "${app}/whatsapp-mcp-bun"; \
+    BUN_INSTALL_CACHE_DIR=/tmp/bun-cache /out/opt/bun/bin/bun install --frozen-lockfile --production --no-progress; \
+    # --- lo que escribe en ejecución va al volumen ---------------------------
+    # El bridge usa rutas relativas a su carpeta (store/, bridge.log): enlaces
+    # a /home/orca/.local/share/whatsapp-mcp, que crea el entrypoint.
+    rm -rf "${app}/whatsapp-bridge/store" "${app}/whatsapp-bridge/bridge.log"; \
+    ln -s /home/orca/.local/share/whatsapp-mcp/store "${app}/whatsapp-bridge/store"; \
+    ln -s /home/orca/.local/share/whatsapp-mcp/bridge.log "${app}/whatsapp-bridge/bridge.log"; \
+    printf '%s\n' "${tag}" > "${app}/IMAGE_VERSION"; \
+    install -D -m 0755 /tmp/wa-scripts/whatsapp-mcp.sh /out/usr/local/bin/whatsapp-mcp; \
+    install -D -m 0755 /tmp/wa-scripts/whatsapp-pair.sh /out/usr/local/bin/whatsapp-pair; \
+    chmod -R a+rX,go-w /out/opt; \
+    rm -rf /tmp/bun /tmp/wa /tmp/bun-cache
+
+
+# ---------------------------------------------------------------------------
+# Etapa 3 — imagen final
 # ---------------------------------------------------------------------------
 FROM debian:${DEBIAN_VERSION}-slim AS runtime
 
@@ -87,7 +187,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     LC_ALL=C.UTF-8 \
     HOME=/home/${ORCA_USER} \
     # Lo que el usuario actualice en su home (volumen) gana a lo de la imagen.
-    PATH=/home/${ORCA_USER}/.local/bin:/opt/orca-server/bin:/opt/agents/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    PATH=/home/${ORCA_USER}/.local/bin:/opt/orca-server/bin:/opt/agents/bin:/opt/bun/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     # `npm install -g` (y el auto-updater de Claude Code) escriben en el volumen,
     # así funcionan aunque la raíz del contenedor sea de solo lectura.
     NPM_CONFIG_PREFIX=/home/${ORCA_USER}/.local \
@@ -170,11 +270,12 @@ RUN set -eux; \
     ls -la /opt/agents/bin
 
 # Las terminales que abre Orca son shells de login: /etc/profile de Debian
-# reinicia el PATH y se perderían /opt/agents/bin, /opt/orca-server/bin y
-# ~/.local/bin. Se vuelven a poner con el mismo orden que el ENV de la imagen.
+# reinicia el PATH y se perderían /opt/bun/bin, /opt/agents/bin,
+# /opt/orca-server/bin y ~/.local/bin. Se vuelven a poner con el mismo orden
+# que el ENV de la imagen (cada uno se antepone al anterior).
 COPY <<'EOF' /etc/profile.d/orca-path.sh
 # orca-aislado: PATH de la imagen también en shells de login.
-for orca_path_dir in /opt/agents/bin /opt/orca-server/bin "${HOME:-/home/orca}/.local/bin"; do
+for orca_path_dir in /opt/bun/bin /opt/agents/bin /opt/orca-server/bin "${HOME:-/home/orca}/.local/bin"; do
   case ":${PATH}:" in
     *":${orca_path_dir}:"*) ;;
     *) PATH="${orca_path_dir}:${PATH}" ;;
@@ -185,6 +286,10 @@ export PATH
 EOF
 
 COPY --from=fetch /opt/orca-server /opt/orca-server
+# WhatsApp MCP + Bun (vacío si INSTALL_WHATSAPP_MCP=false): /opt/bun,
+# /opt/whatsapp-mcp, /usr/local/bin/whatsapp-mcp y /usr/local/bin/whatsapp-pair,
+# todo de root y de solo lectura.
+COPY --from=whatsapp /out/ /
 COPY LICENSE NOTICE /usr/share/licenses/orca-aislado/
 
 COPY entrypoint.sh /usr/local/bin/orca-entrypoint
