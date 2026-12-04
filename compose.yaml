@@ -6,7 +6,8 @@
 #
 # Todo lo que Orca guarda (estado, claves de emparejamiento, worktrees y repos)
 # vive en UN volumen con nombre montado en /home/orca. No se monta ninguna ruta
-# del host ni el socket de Docker. Ver README.md.
+# del host ni el socket de Docker (salvo, con gVisor, un resolv.conf en solo
+# lectura: compose.gvisor.yaml). Ver README.md.
 #
 # ORCA_INSTANCE da nombre propio al contenedor, al volumen y a la red; así varias
 # instancias (scripts/new-instance.sh) no se pisan entre sí.
@@ -18,6 +19,10 @@ services:
     restart: unless-stopped
     # PID 1 es tini (en la imagen): recoge zombis y reenvía SIGTERM.
     stop_grace_period: 30s
+
+    # Runtime OCI: runc (el de Docker) o runsc (gVisor). Con runsc añade
+    # también compose.gvisor.yaml (DNS); ver README.md, sección "gVisor".
+    runtime: ${ORCA_RUNTIME:-runc}
 
     # Usuario sin privilegios (el de la imagen, uid/gid 1000).
     user: "1000:1000"

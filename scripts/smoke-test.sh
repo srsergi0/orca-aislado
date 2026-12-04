@@ -9,7 +9,8 @@
 #
 # También comprueba que `orca-ide pair` y `orca-ide pair --mobile` generan enlace.
 # --agents comprueba además que claude, codex y gh responden a --version.
-# Variables: SMOKE_TIMEOUT (segundos, 240 por defecto).
+# Variables: SMOKE_TIMEOUT (segundos, 240 por defecto); SMOKE_RUNTIME=runsc
+# prueba con gVisor (añade compose.gvisor.yaml; runsc instalado en el host).
 
 set -euo pipefail
 
@@ -17,6 +18,7 @@ ref="${1:?uso: $0 IMAGEN:TAG [--agents]}"
 check_agents=false
 [ "${2:-}" = "--agents" ] && check_agents=true
 timeout="${SMOKE_TIMEOUT:-240}"
+runtime="${SMOKE_RUNTIME:-runc}"
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 image="${ref%:*}"; tag="${ref##*:}"
@@ -40,9 +42,13 @@ ORCA_PAIRING_ADDRESS=127.0.0.1
 ORCA_MEM_LIMIT=2g
 ORCA_CPUS=2
 ORCA_PIDS_LIMIT=512
+ORCA_RUNTIME=${runtime}
 ENV
 
-compose() { docker compose -p "$project" -f "${root}/compose.yaml" --env-file "$envfile" "$@"; }
+compose_files=(-f "${root}/compose.yaml")
+[ "$runtime" = runsc ] && compose_files+=(-f "${root}/compose.gvisor.yaml")
+
+compose() { docker compose -p "$project" "${compose_files[@]}" --env-file "$envfile" "$@"; }
 
 cleanup() {
   status=$?
@@ -56,7 +62,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "==> arrancando ${ref} como ${container} en 127.0.0.1:${port}"
+echo "==> arrancando ${ref} como ${container} en 127.0.0.1:${port} (runtime ${runtime})"
 compose up -d --pull never
 
 echo "==> esperando healthy (máx. ${timeout}s)"
@@ -75,6 +81,13 @@ echo "==> comprobando hardening efectivo"
 docker inspect -f '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}} {{.Config.User}}' "$container"
 [ "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$container")" = true ] || { echo "FALLO: raíz no es read-only" >&2; exit 1; }
 [ "$(docker exec "$container" id -u)" = 1000 ] || { echo "FALLO: no corre como uid 1000" >&2; exit 1; }
+
+if [ "$runtime" = runsc ]; then
+  echo "==> comprobando gVisor y DNS"
+  [ "$(docker inspect -f '{{.HostConfig.Runtime}}' "$container")" = runsc ] || { echo "FALLO: no corre con runsc" >&2; exit 1; }
+  docker exec "$container" getent hosts github.com >/dev/null || { echo "FALLO: no resuelve DNS bajo gVisor" >&2; exit 1; }
+  echo "    runsc + DNS: OK"
+fi
 
 echo "==> comprobando la URL de emparejamiento"
 url="$(docker exec "$container" orca-pairing-url --raw)"

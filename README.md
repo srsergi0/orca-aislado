@@ -73,7 +73,7 @@ Límites que debes conocer:
   con IP pública: usa **Tailscale/WireGuard/VPN** (publica en la IP de esa
   interfaz) o un proxy inverso con TLS delante.
 - El kernel es el del host: un contenedor no es una VM. Para aislamiento fuerte
-  usa una VM dedicada o un runtime como gVisor/Kata.
+  usa una VM dedicada o un runtime como gVisor/Kata (ver [gVisor](#gvisor-opcional)).
 
 ## Arranque rápido
 
@@ -218,9 +218,58 @@ docker compose --project-directory instances/trabajo up -d
 make pair NAME=trabajo
 ```
 
-Crea `instances/trabajo/{compose.yaml,.env}` con contenedor `orca-trabajo`,
+Crea `instances/trabajo/{compose.yaml,.env}` (y el complemento de gVisor,
+`compose.gvisor.yaml` + `gvisor/resolv.conf`) con contenedor `orca-trabajo`,
 volumen `orca-trabajo-home` y red `orca-trabajo-net`. La carpeta `instances/`
 está en `.gitignore`.
+
+## gVisor (opcional)
+
+[gVisor](https://gvisor.dev) (`runsc`) intercepta las llamadas al sistema del
+contenedor con un kernel en espacio de usuario: lo que ejecuten los agentes ya
+no habla directamente con el kernel del host. Es opcional; por defecto se usa
+`runc`, el runtime normal de Docker.
+
+**1. Instalar gVisor en el host** (Debian/Ubuntu; ver
+[la guía oficial](https://gvisor.dev/docs/user_guide/install/)):
+
+```sh
+curl -fsSL https://gvisor.dev/archive.key | sudo gpg --dearmor -o /usr/share/keyrings/gvisor-archive-keyring.gpg
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases release main" \
+  | sudo tee /etc/apt/sources.list.d/gvisor.list
+sudo apt-get update && sudo apt-get install -y runsc
+sudo runsc install            # registra "runsc" en /etc/docker/daemon.json
+sudo systemctl restart docker
+docker run --rm --runtime=runsc hello-world
+```
+
+**2. Activarlo en el `.env`** (de la raíz o de `instances/NOMBRE/`; Dockge
+también respeta `COMPOSE_FILE`):
+
+```sh
+ORCA_RUNTIME=runsc
+COMPOSE_FILE=compose.yaml:compose.gvisor.yaml
+```
+
+y `docker compose up -d` (recrea el contenedor; el volumen no se toca).
+
+**Por qué hace falta `compose.gvisor.yaml` (DNS).** En una red bridge propia
+(la de cada instancia), Docker resuelve nombres con su DNS interno en
+`127.0.0.11`, que bajo gVisor no responde: todo acaba en
+`getaddrinfo EAI_AGAIN` (git, npm, los agentes). Poner `dns:` en el compose no
+basta, porque Docker sigue escribiendo `127.0.0.11` en `/etc/resolv.conf`.
+`compose.gvisor.yaml` monta en su lugar `gvisor/resolv.conf` (1.1.1.1 y
+9.9.9.9) en solo lectura. Edítalo para usar otros servidores, o apunta
+`ORCA_RESOLV_CONF` a otro fichero. Efecto secundario: sin el DNS de Docker no
+se resuelven nombres de otros contenedores, que aquí no hace falta.
+
+**Kata Containers** da una VM ligera por contenedor, pero necesita KVM
+(`/dev/kvm`): en un VPS solo funciona si el proveedor expone virtualización
+anidada. gVisor no necesita KVM (usa `systrap` por defecto).
+
+El CI usa `runc`. Para probar gVisor en un host con `runsc`:
+`SMOKE_RUNTIME=runsc scripts/smoke-test.sh IMAGEN:TAG` (comprueba además que
+corre con runsc y que resuelve DNS).
 
 ## Backup y restore
 
