@@ -4,6 +4,5 @@
 !entrypoint.sh
 !scripts/healthcheck.sh
 !scripts/pairing-url.sh
-!checksums/
 !LICENSE
 !NOTICE

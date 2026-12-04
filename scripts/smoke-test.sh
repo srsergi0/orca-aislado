@@ -7,6 +7,7 @@
 #
 #   scripts/smoke-test.sh IMAGEN:TAG [--agents]
 #
+# También comprueba que `orca-ide pair` y `orca-ide pair --mobile` generan enlace.
 # --agents comprueba además que claude, codex y gh responden a --version.
 # Variables: SMOKE_TIMEOUT (segundos, 240 por defecto).
 
@@ -83,6 +84,13 @@ case "$url" in
 esac
 docker logs "$container" 2>&1 | grep -q 'orca://pair?code=' || { echo "FALLO: la URL no aparece en los logs" >&2; exit 1; }
 (exec 3<>"/dev/tcp/127.0.0.1/${port}") 2>/dev/null || { echo "FALLO: el puerto publicado no responde" >&2; exit 1; }
+
+echo "==> comprobando 'orca-ide pair' (escritorio y --mobile) contra el orcad en marcha"
+for mode in "" "--mobile"; do
+  out="$(docker exec "$container" orca-ide pair $mode --address "127.0.0.1:${port}" --json)"
+  grep -q '"pairingUrl": *"orca://pair?code=' <<<"$out" || { echo "FALLO: orca-ide pair ${mode} no da enlace" >&2; echo "$out" >&2; exit 1; }
+  echo "    orca-ide pair ${mode:-(escritorio)}: OK"
+done
 
 if [ "$check_agents" = true ]; then
   echo "==> comprobando agentes"

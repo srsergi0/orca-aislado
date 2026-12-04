@@ -79,7 +79,6 @@ jobs:
           default="$(sed -n 's/^ARG ORCA_VERSION=//p' Dockerfile | head -1)"
           version="${INPUT_VERSION:-$default}"
           [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "versión inválida: $version"; exit 1; }
-          test -s "checksums/${version}.sha256" || { echo "falta checksums/${version}.sha256"; exit 1; }
           case "$EVENT" in
             pull_request) publish=false ;;
             push)         publish=true ;;

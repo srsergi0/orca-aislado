@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 #
 # Healthcheck del contenedor (adaptado de Orca-Headless, MIT).
 #
@@ -24,7 +24,7 @@ if ! grep -qE '"type"[[:space:]]*:[[:space:]]*"orca_server_ready"' "$log_file" 2
   exit 1
 fi
 
-if ! nc -z 127.0.0.1 "$port" 2>/dev/null; then
+if ! (exec 3<>"/dev/tcp/127.0.0.1/${port}") 2>/dev/null; then
   echo "orca-healthcheck: nada escucha en 127.0.0.1:${port}"
   exit 1
 fi

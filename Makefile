@@ -3,11 +3,13 @@
 NAME ?= main
 PORT ?=
 FILE ?=
+MOBILE ?=
+ADDRESS ?=
 IMAGE ?= orca-aislado:local
 # `:=` y no `?=`: una ORCA_VERSION del entorno no debe colarse (Orca la exporta).
 ORCA_VERSION := $(shell sed -n 's/^ARG ORCA_VERSION=//p' Dockerfile | head -1)
 
-.PHONY: help new pair backup restore build build-agents smoke smoke-agents checksums
+.PHONY: help new pair backup restore build build-agents smoke smoke-agents
 
 help: ## Muestra esta ayuda
 	@grep -hE '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-14s %s\n", $$1, $$2}'
@@ -16,8 +18,8 @@ new: ## Crea una instancia: make new NAME=trabajo PORT=6770
 	@test -n "$(PORT)" || { echo "Falta PORT: make new NAME=... PORT=..."; exit 2; }
 	@scripts/new-instance.sh "$(NAME)" "$(PORT)"
 
-pair: ## Muestra la URL de emparejamiento: make pair NAME=trabajo
-	@scripts/pair.sh "$(NAME)"
+pair: ## Enlace de emparejamiento: make pair NAME=trabajo [MOBILE=1] [ADDRESS=ip:puerto]
+	@scripts/pair.sh "$(NAME)" $(if $(MOBILE),--mobile) $(if $(ADDRESS),--address "$(ADDRESS)")
 
 backup: ## Copia del volumen a ./backups: make backup NAME=trabajo
 	@scripts/backup.sh "$(NAME)"
@@ -39,6 +41,3 @@ smoke: ## Prueba de humo de la imagen local
 
 smoke-agents: ## Prueba de humo de la imagen local con agentes
 	scripts/smoke-test.sh $(IMAGE)-agents --agents
-
-checksums: ## Genera checksums/<versión>.sha256: make checksums ORCA_VERSION=v1.4.290
-	scripts/update-checksums.sh $(ORCA_VERSION)

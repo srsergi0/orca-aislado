@@ -1,31 +1,43 @@
 # orca-aislado
 
-Ejecuta [Orca](https://github.com/stablyai/orca) en modo headless (`orca serve`)
-dentro de un contenedor Docker endurecido, para conectarte a él desde la app de
-Orca o desde el CLI de otra máquina.
+Ejecuta el servidor headless de [Orca](https://github.com/stablyai/orca)
+(**orcad**, `orca-ide serve`) dentro de un contenedor Docker endurecido, para
+conectarte a él desde la app de Orca en un PC o desde Orca Mobile en el
+teléfono.
 
+- Usa el **paquete solo-servidor para Linux** que publica cada release de Orca
+  (`orca-server-linux-{x64,arm64}.tar.gz`): orcad, su runtime de Node y el CLI
+  `orca-ide`. Sin Electron, GTK, X11 ni Xvfb.
 - Imagen propia: `ghcr.io/srsergi0/orca-aislado` (amd64 + arm64), con un tag por
   cada versión de Orca (`1.4.290`) y `latest`. Variante con agentes: `-agents`.
 - Sigue las releases de Orca solo: un workflow diario construye, verifica y
   publica cada versión nueva.
-- El AppImage de Orca se verifica (sha256 y sha512) antes de extraerlo.
+- El tarball se verifica con el `orca-server-sha256sums.txt` de la release.
 - Un único `compose.yaml` apto para Dockge, con usuario no root, raíz de solo
   lectura, sin capacidades y con límites de recursos.
-- Varias instancias independientes en el mismo host, emparejamiento con un
-  comando y backup/restore del volumen.
+- Varias instancias independientes en el mismo host, emparejamiento (PC y
+  móvil) con un comando y backup/restore del volumen.
 
 ## Procedencia
 
 Este repositorio parte de
 [ivan-cavero/Orca-Headless](https://github.com/ivan-cavero/Orca-Headless)
-(commit `885c4f6dddad`, licencia MIT): de allí vienen el Dockerfile multi-stage
-que extrae el AppImage con `unsquashfs` (sin FUSE), el usuario no root,
-`entrypoint.sh`, el healthcheck y el script que imprime la URL de
-emparejamiento. Su licencia y la de Orca están en [NOTICE](NOTICE). Este
+(commit `885c4f6dddad`, licencia MIT): de allí vienen la estructura del
+Dockerfile multi-stage, el usuario no root, `entrypoint.sh`, el healthcheck y el
+script que imprime la URL de emparejamiento. Orca-Headless empaqueta la app de
+escritorio (AppImage + Xvfb); este proyecto la ha sustituido por el servidor
+solo-Linux oficial. Su licencia y la de Orca están en [NOTICE](NOTICE). Este
 proyecto **no** usa la imagen publicada por Orca-Headless: construye y publica
 la suya.
 
 No está afiliado a Orca, Stably ni Lovecast Inc.
+
+## Qué no incluye el modo solo-servidor
+
+Es una limitación oficial de Orca, no de esta imagen: un servidor instalado sin
+la app de escritorio **no tiene paneles de navegador, dictado ni cliente web
+emparejado**, porque vienen con la app de escritorio. Terminales, agentes,
+worktrees, repos y sesiones funcionan igual.
 
 ## Modelo de aislamiento (y sus límites)
 
@@ -41,14 +53,10 @@ Qué te da el contenedor tal como viene en `compose.yaml`:
 | Límites | `mem_limit`, `cpus`, `pids_limit` configurables en `.env` |
 | Nada del host | ni socket de Docker ni rutas del host montadas por defecto |
 | Puerto solo en local | se publica en `127.0.0.1` salvo que cambies `ORCA_BIND_IP` |
+| Init | `tini` como PID 1 (recoge zombis de terminales y agentes) |
 
 Límites que debes conocer:
 
-- **Sin sandbox de Chromium.** Orca es una app Electron; dentro de un contenedor
-  sin privilegios el sandbox de Chromium no puede inicializarse, así que se
-  arranca con `--no-sandbox`. La barrera es el contenedor (namespaces, seccomp
-  por defecto de Docker, sin capacidades), no el sandbox de Chromium. Activarlo
-  exigiría `cap_add: SYS_ADMIN`, que es peor.
 - **Los agentes ejecutan código.** Lo que lance Orca (Claude Code, Codex,
   scripts de tus repos) corre como uid 1000 con acceso a todo `/home/orca`:
   repos, tokens de agentes y claves de emparejamiento. El contenedor protege al
@@ -60,9 +68,10 @@ Límites que debes conocer:
 - **No expongas el puerto 6768 sin TLS.** `orca serve` escucha WebSocket plano
   (`ws://`), sin TLS. Orca autentica a los clientes con las claves del código de
   emparejamiento, pero un puerto abierto a Internet queda expuesto a escaneos,
-  abuso y a cualquier fallo del propio servidor. No lo publiques en `0.0.0.0` en
-  un host con IP pública: usa **Tailscale/WireGuard/VPN** (publica en la IP de
-  esa interfaz) o un proxy inverso con TLS delante.
+  abuso y a cualquier fallo del propio servidor. La propia documentación de Orca
+  pide no reenviar el puerto a Internet. No lo publiques en `0.0.0.0` en un host
+  con IP pública: usa **Tailscale/WireGuard/VPN** (publica en la IP de esa
+  interfaz) o un proxy inverso con TLS delante.
 - El kernel es el del host: un contenedor no es una VM. Para aislamiento fuerte
   usa una VM dedicada o un runtime como gVisor/Kata.
 
@@ -76,7 +85,8 @@ cd orca-aislado
 cp .env.example .env
 # Edita .env: como mínimo ORCA_BIND_IP y ORCA_PAIRING_ADDRESS (ver abajo).
 docker compose up -d
-make pair            # imprime la URL de emparejamiento
+make pair            # enlace para la app de escritorio / CLI
+make pair MOBILE=1   # QR y enlace para Orca Mobile
 ```
 
 `.env` (todo opcional salvo la dirección de emparejamiento si te conectas
@@ -90,14 +100,18 @@ desde otra máquina):
 | `ORCA_HOST_PORT` | `6768` | Puerto del host |
 | `ORCA_PAIRING_ADDRESS` | `127.0.0.1` | Dirección que se anuncia a los clientes (IP de Tailscale, DNS o URL de proxy) |
 | `ORCA_MEM_LIMIT` / `ORCA_CPUS` / `ORCA_PIDS_LIMIT` | `4g` / `2` / `1024` | Límites de recursos |
-| `ORCA_EXTRA_ARGS` | vacío | Flags extra para `orca serve` (p. ej. `--mobile-pairing`) |
+| `ORCA_EXTRA_ARGS` | vacío | Flags extra para `orca-ide serve` (p. ej. `--mobile-pairing`) |
 
-Ejemplo con Tailscale (IP del host en la tailnet `100.64.1.20`):
+Configuración recomendada con Tailscale en el host (IP del host en la tailnet
+`100.64.1.20`), válida para PC y móvil:
 
 ```sh
 ORCA_BIND_IP=100.64.1.20
 ORCA_PAIRING_ADDRESS=100.64.1.20
 ```
+
+Así el puerto solo existe en la interfaz de Tailscale: ni en la IP pública ni
+en la LAN.
 
 ### Dockge
 
@@ -108,26 +122,50 @@ stacks válidos.
 
 ## Emparejar
 
-Orca imprime una URL `orca://pair?code=...` al arrancar. Para sacarla sin leer
-logs:
+`make pair` usa `orca-ide pair` contra el orcad que ya está corriendo: no hay
+que leer logs ni reiniciar nada, y los clientes ya emparejados siguen
+conectados. La dirección por defecto es `ORCA_PAIRING_ADDRESS:ORCA_HOST_PORT`.
 
 ```sh
-make pair                 # instancia main
-make pair NAME=trabajo    # otra instancia
-scripts/pair.sh trabajo --raw   # solo la URL, para scripts
+make pair                                # instancia main, enlace para un PC
+make pair NAME=trabajo                   # otra instancia
+make pair MOBILE=1                       # QR + enlace para Orca Mobile
+make pair MOBILE=1 ADDRESS=100.64.1.20:6768   # otra dirección
+scripts/pair.sh trabajo --raw            # solo la URL, para scripts
 ```
 
-Desde la máquina cliente (con Orca instalado):
+Un enlace sin usar se reutiliza hasta que alguien lo usa; después
+`make pair` genera otro. Trata el enlace como una contraseña.
+
+### Desde un PC
+
+En la máquina cliente (con Orca instalado y en la misma tailnet):
 
 ```sh
 orca environment add --name servidor --pairing-code 'orca://pair?code=...'
 orca environment list
 ```
 
-O en la app: *Settings → Remote Orca Servers → Add Server* y pega la URL.
+O en la app: *Settings → Remote Orca Servers → Add Server* y pega el enlace.
 
-El código va dentro del log del contenedor (en el tmpfs `/tmp`), así que cambia
-en cada reinicio; las parejas ya hechas se conservan en el volumen.
+### Desde el teléfono (Orca Mobile)
+
+1. El teléfono tiene que estar en la **misma tailnet** que el host (app de
+   Tailscale con la misma cuenta). El emparejamiento móvil de Orca solo
+   funciona por LAN/tailnet.
+2. En el host: `make pair MOBILE=1`.
+3. En Orca Mobile: *Pair*, escanea el QR de la terminal o pega el enlace.
+
+Notas:
+
+- Dentro del contenedor orcad escucha en todas las interfaces, que es lo que
+  exige el emparejamiento móvil (`--mobile-pairing` / `orca pair --mobile` no
+  funcionan con `--bind` a una IP concreta). Lo que limita quién llega es
+  `ports:` en el compose: publica el puerto **solo en la IP de Tailscale**
+  (`ORCA_BIND_IP`).
+- Alternativa: `ORCA_EXTRA_ARGS=--mobile-pairing` hace que el enlace que se
+  imprime al arrancar sea móvil en vez de para escritorio (uno u otro, no
+  ambos). Con `make pair MOBILE=1` no hace falta.
 
 ## Agentes (Claude Code, Codex, gh)
 
@@ -148,8 +186,9 @@ La imagen base no trae agentes. Hay dos formas de tenerlos:
    Build args: `INSTALL_CLAUDE`, `INSTALL_CODEX`, `INSTALL_GH` (por defecto
    `false`), `NODE_VERSION` (22.x, solo se instala si pides Claude o Codex),
    `GH_VERSION`, `CLAUDE_CODE_VERSION`, `CODEX_VERSION` (por defecto `latest`).
-   Node y gh se verifican contra los checksums que publican nodejs.org y
-   cli/cli.
+   El Node que trae orcad (v24) no incluye npm, por eso se instala Node 22
+   aparte. Node y gh se verifican contra los checksums que publican nodejs.org
+   y cli/cli.
 
 Los agentes se instalan en `/opt/agents`, que pertenece al usuario `orca`.
 Para **actualizarlos** sin reconstruir la imagen:
@@ -163,7 +202,8 @@ va antes que `/opt/agents/bin` en el `PATH`, así que funciona con la raíz en s
 lectura y sobrevive a reinicios. El auto-updater de Claude Code usa la misma
 ruta. Para `gh`, deja un binario más nuevo en `/home/orca/.local/bin`. Las
 credenciales de los agentes (`~/.claude`, `~/.codex`, `~/.config/gh`) también
-viven en el volumen.
+viven en el volumen. Para cuentas gestionadas por Orca:
+`docker exec -it orca-main orca-ide account add --agent claude`.
 
 ## Varias instancias
 
@@ -203,43 +243,42 @@ scripts/restore.sh main backups/x.tar.gz --yes   # sin confirmación
 
 ## Actualizaciones
 
+orcad **no se actualiza solo** y los clientes emparejados (PC o móvil) **no
+pueden actualizarlo**: se actualiza cambiando la imagen.
+
+- **Tu instancia:** `docker compose pull && docker compose up -d`. Si fijaste
+  una versión (`ORCA_TAG=1.4.290`), cámbiala por la nueva. Si un cliente avisa
+  de versión de protocolo incompatible, actualiza la imagen (y la app del
+  cliente).
 - **Imagen:** el workflow [`update-orca`](.github/workflows/update-orca.yml)
   mira cada día la última release de `stablyai/orca`. Si en ghcr.io no existe
-  aún la imagen con ese tag, genera `checksums/<versión>.sha256`, sube la
-  versión por defecto del Dockerfile, construye amd64 y arm64, pasa la prueba de
-  humo y publica `X.Y.Z`, `X.Y.Z-agents`, `latest` y `latest-agents`. También se
-  puede lanzar a mano (*Actions → update-orca → Run workflow*).
-- **Tu instancia:** `docker compose pull && docker compose up -d`. Para no
-  moverte de versión sin querer, fija `ORCA_TAG=1.4.290` en vez de `latest`.
+  aún la imagen con ese tag, sube la versión por defecto del Dockerfile,
+  construye amd64 y arm64, pasa la prueba de humo y publica `X.Y.Z`,
+  `X.Y.Z-agents`, `latest` y `latest-agents`. También se puede lanzar a mano
+  (*Actions → update-orca → Run workflow*).
 
-### Verificación del AppImage
+### Verificación del servidor
 
-El Dockerfile no extrae el AppImage si no pasa dos comprobaciones:
-
-1. **sha256** contra `checksums/<versión>.sha256` de este repo. Lo rellena
-   `scripts/update-checksums.sh` (y el workflow de actualización) con el digest
-   que GitHub calcula para cada asset de la release.
-2. **sha512** contra `latest-linux.yml` / `latest-linux-arm64.yml`, el
-   manifiesto que publica stablyai en la propia release (las releases de Orca no
-   traen un fichero de checksums para los AppImage, solo para
-   `orca-server-*.tar.gz`).
-
-Si falta el fichero de checksums o cualquiera de los dos no coincide, el build
-falla.
+El Dockerfile descarga `orca-server-linux-<arch>.tar.gz` y
+`orca-server-sha256sums.txt` de la release y comprueba el sha256 con
+`sha256sum --check --strict`. Si el fichero de checksums no tiene entrada para
+el tarball o el hash no coincide, el build falla. Ambos vienen de la misma
+release de GitHub, así que esto protege contra descargas corruptas o
+manipuladas en tránsito, no contra una release comprometida en origen.
 
 ### Construir en local
 
 ```sh
 make build && make smoke                  # imagen base + prueba de humo
 make build-agents && make smoke-agents    # con agentes
-make checksums ORCA_VERSION=v1.4.291      # checksums de otra versión
+make build ORCA_VERSION=v1.4.291          # otra versión de Orca
 ```
 
 `scripts/smoke-test.sh` arranca la imagen con el `compose.yaml` real (en un
-puerto libre aleatorio, con nombres propios), espera a `healthy`, comprueba
-el hardening y que sale la URL de emparejamiento, y lo borra todo al terminar.
-Es la misma prueba que corre el CI en cada PR (sin publicar) y antes de cada
-publicación.
+puerto libre aleatorio, con nombres propios), espera a `healthy`, comprueba el
+hardening, que sale la URL de emparejamiento y que `orca-ide pair` (escritorio y
+`--mobile`) genera enlace, y lo borra todo al terminar. Es la misma prueba que
+corre el CI en cada PR (sin publicar) y antes de cada publicación.
 
 ## Siguiente paso: sidecar de Tailscale
 

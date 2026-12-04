@@ -1,9 +1,9 @@
 # Sigue las releases de stablyai/orca. A diario (y a mano) mira la última
 # release; si en ghcr.io no existe aún la imagen con ese tag:
-#   1. genera checksums/<versión>.sha256 (scripts/update-checksums.sh),
-#   2. sube la versión por defecto del Dockerfile,
-#   3. hace commit en main,
-#   4. llama a build.yml: construye, pasa la prueba de humo y publica.
+#   1. comprueba que la release publica el servidor solo-Linux y sus checksums,
+#   2. sube la versión por defecto del Dockerfile y hace commit en main,
+#   3. llama a build.yml: construye, verifica el tarball con
+#      orca-server-sha256sums.txt, pasa la prueba de humo y publica.
 #
 # Los commits hechos con GITHUB_TOKEN no disparan otros workflows, por eso el
 # build se invoca aquí directamente.
@@ -72,7 +72,7 @@ jobs:
           echo "build=$build" >> "$GITHUB_OUTPUT"
           echo "versión $version, build=$build"
 
-      - name: Checksums y versión por defecto
+      - name: Versión por defecto
         id: commit
         if: steps.check.outputs.build == 'true'
         env:
@@ -80,7 +80,10 @@ jobs:
           VERSION: ${{ steps.check.outputs.version }}
         run: |
           set -euo pipefail
-          scripts/update-checksums.sh "$VERSION"
+          assets="$(gh api "repos/stablyai/orca/releases/tags/${VERSION}" --jq '.assets[].name')"
+          for a in orca-server-linux-x64.tar.gz orca-server-linux-arm64.tar.gz orca-server-sha256sums.txt; do
+            grep -qx "$a" <<<"$assets" || { echo "la release ${VERSION} no publica ${a}"; exit 1; }
+          done
           # Solo se sube el valor por defecto si la versión es más nueva.
           current="$(sed -n 's/^ARG ORCA_VERSION=//p' Dockerfile | head -1)"
           if [ "$(printf '%s\n%s\n' "$current" "$VERSION" | sort -V | tail -1)" = "$VERSION" ]; then
@@ -89,8 +92,8 @@ jobs:
           if [ -n "$(git status --porcelain)" ]; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add checksums Dockerfile
-            git commit -m "Orca ${VERSION}: checksums y versión por defecto"
+            git add Dockerfile
+            git commit -m "Orca ${VERSION}: versión por defecto"
             git push origin HEAD
           fi
           echo "ref=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"

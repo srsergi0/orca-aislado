@@ -16,8 +16,7 @@ services:
     image: ${ORCA_IMAGE:-ghcr.io/srsergi0/orca-aislado}:${ORCA_TAG:-latest}
     container_name: orca-${ORCA_INSTANCE:-main}
     restart: unless-stopped
-    # Reaper de zombis (Electron deja procesos hijos) y reenvío de SIGTERM.
-    init: true
+    # PID 1 es tini (en la imagen): recoge zombis y reenvía SIGTERM.
     stop_grace_period: 30s
 
     # Usuario sin privilegios (el de la imagen, uid/gid 1000).
@@ -46,10 +45,8 @@ services:
     # --- Hardening -------------------------------------------------------
     read_only: true
     tmpfs:
-      # Log de Orca, sockets de Xvfb (/tmp/.X11-unix) y temporales de Electron.
+      # Log de Orca y temporales de orcad, terminales y agentes.
       - /tmp:rw,nosuid,nodev,size=${ORCA_TMP_SIZE:-512m},mode=1777
-    # Memoria compartida de Chromium (el /dev/shm por defecto, 64 MB, se queda corto).
-    shm_size: ${ORCA_SHM_SIZE:-256m}
     cap_drop:
       - ALL
     security_opt:

@@ -8,8 +8,9 @@ Procedencia
 
 Este repositorio parte de Orca-Headless (https://github.com/ivan-cavero/Orca-Headless),
 commit 885c4f6dddad, distribuido bajo licencia MIT. De allí vienen, adaptados,
-el Dockerfile multi-stage, entrypoint.sh, scripts/healthcheck.sh,
-scripts/pairing-url.sh y docker-compose.yml (aquí compose.yaml). Su aviso de
+la estructura del Dockerfile multi-stage, entrypoint.sh, scripts/healthcheck.sh,
+scripts/pairing-url.sh y docker-compose.yml (aquí compose.yaml). Orca-Headless
+empaqueta la app de escritorio (AppImage); aquí se usa el servidor solo-Linux. Su aviso de
 copyright y su licencia se reproducen íntegros a continuación, tal y como exige
 la licencia MIT:
 
@@ -41,22 +42,19 @@ SOFTWARE.
 Orca
 =============================================================================
 
-La imagen que construye este repositorio redistribuye Orca:
+La imagen que construye este repositorio redistribuye el servidor solo-Linux
+de Orca (orca-server-linux-*.tar.gz):
 
     Orca — https://github.com/stablyai/orca
     Copyright (c) 2026 Lovecast Inc.
     Licencia MIT. Texto completo en
     https://github.com/stablyai/orca/blob/main/LICENSE
 
-El AppImage de Orca no incluye su propio aviso de copyright, así que el build
-descarga el texto exacto de la licencia de la versión empaquetada y lo instala en:
+Las licencias que trae ese paquete se conservan en la imagen:
 
-    /usr/share/licenses/orca/LICENSE
-
-La imagen conserva además las licencias que ya trae el bundle de Orca:
-
-    /opt/orca/app/LICENSE.electron.txt      Electron
-    /opt/orca/app/LICENSES.chromium.html    Chromium y sus dependencias
+    /opt/orca-server/LICENSE                 Orca (copiada también en
+                                             /usr/share/licenses/orca/LICENSE)
+    /opt/orca-server/runtimes/NODE-LICENSE   Node.js incluido en el paquete
 
 Y las de este repositorio:
 
