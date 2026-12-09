@@ -22,7 +22,7 @@ ARG DEBIAN_VERSION=bookworm
 FROM --platform=${BUILDPLATFORM} debian:${DEBIAN_VERSION}-slim AS fetch
 
 # Versión de Orca por defecto. El CI la sobrescribe con la release a publicar.
-ARG ORCA_VERSION=v1.4.299
+ARG ORCA_VERSION=v1.4.301
 ARG TARGETARCH
 
 SHELL ["/bin/bash", "-eo", "pipefail", "-c"]
@@ -164,7 +164,7 @@ RUN set -eux; \
 # ---------------------------------------------------------------------------
 FROM debian:${DEBIAN_VERSION}-slim AS runtime
 
-ARG ORCA_VERSION=v1.4.299
+ARG ORCA_VERSION=v1.4.301
 ARG ORCA_USER=orca
 ARG PUID=1000
 ARG PGID=1000
